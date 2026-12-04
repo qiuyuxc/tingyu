@@ -303,7 +303,7 @@ class SettingsPage(private val act: MainActivity) {
 
     private fun storageSettings(): View =
         group("音乐文件").apply {
-            addView(MiuixPreferenceView(act, "音乐目录", "读取与歌单导出位置") { openSection("directories") })
+            addView(MiuixPreferenceView(act, "音乐目录", "读取与导出位置") { openSection("directories") })
             addView(MiuixPreferenceView(act, "云端存储", "连接自己的音乐文件库") { openSection("cloud") })
             addView(MiuixPreferenceView(act, "加密与密钥", "密钥与旧口令") { openSection("security") })
         }
@@ -311,7 +311,7 @@ class SettingsPage(private val act: MainActivity) {
     private fun directorySettings(): View =
         group("音乐目录").apply {
             addView(MiuixPreferenceView(act, "本地音乐目录", Dirs.src(act)) { askDirectory(true) })
-            addView(MiuixPreferenceView(act, "歌单导出目录", Dirs.out(act)) { askDirectory(false) })
+            addView(MiuixPreferenceView(act, "导出目录", Dirs.out(act)) { askDirectory(false) })
             addView(
                 MiuixSwitchPreferenceView(act, "自动导出歌单", "收藏变更后更新本地 M3U 文件", Prefs.exportM3u(act)) {
                     Prefs.set(act, "m3u", it)
@@ -590,7 +590,7 @@ class SettingsPage(private val act: MainActivity) {
                 background = UI.surface(28f)
                 setPadding(UI.dp(24), UI.dp(24), UI.dp(24), UI.dp(24))
             }
-        box.addView(UI.strong(act, if (source) "本地音乐目录" else "歌单导出目录"))
+        box.addView(UI.strong(act, if (source) "本地音乐目录" else "导出目录"))
         val input =
             UI.input(act, "目录绝对路径").apply { setText(if (source) Dirs.src(act) else Dirs.out(act)) }
         box.addView(input)

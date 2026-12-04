@@ -1,8 +1,10 @@
 package com.qiuyuxc.tingyu
 
+import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
+import java.security.SecureRandom
 import java.util.Arrays
 import javax.crypto.Cipher
 import javax.crypto.Mac
@@ -12,7 +14,7 @@ import javax.crypto.spec.PBEKeySpec
 import javax.crypto.spec.SecretKeySpec
 
 /**
- * ChunkSeal 与旧 NCMX 的随机读取实现。格式与兼容规则见 docs/encrypted-music.md。
+ * ChunkSeal 写入和 ChunkSeal 与旧 NCMX 的随机读取。格式与兼容规则见 docs/encrypted-music.md。
  *
  * 分块加密, 块大小固定, 所以「明文偏移 -> 块号」是纯算术。播放器可以只取需要的 那几块 (配合网盘的 HTTP Range), 不必先下完整个文件。
  *
@@ -66,6 +68,7 @@ object Ncmx {
      */
     /** 列目录时一次读完文件头与最长的 Meta，兼容外部 ChunkSeal 写入器的 65535 字节记录。 */
     @JvmField val META_PREFIX = HEADER_SIZE + 0xFFFF
+    internal val MAX_METADATA_BYTES = META_PREFIX - HEADER_SIZE - TAG_SIZE
 
     private val KEY_CACHE = java.util.concurrent.ConcurrentHashMap<String?, ByteArray?>()
 
@@ -506,6 +509,96 @@ object Ncmx {
         val hd = readHeader(src)
         verifyHeader(src, hd, deriveMasterKey(hd, masterKey))
         return hd
+    }
+
+    /** 写入 ChunkSeal V2 随机密钥容器，完成后才将临时文件移到目标路径。 */
+    internal fun encryptV2(
+        input: File,
+        output: File,
+        masterKey: ByteArray,
+        metadata: ByteArray?,
+        keyId: Int,
+        chunkLog2: Int = DEFAULT_CHUNK_LOG2,
+        checkCancelled: () -> Unit = {},
+    ) {
+        if (chunkLog2 !in 12..26) throw NcmxException("块大小不合理")
+        if (keyId !in 0..0xFFFF) throw NcmxException("密钥编号超出范围")
+        if (metadata != null && metadata.size > MAX_METADATA_BYTES) {
+            throw NcmxException("元数据超过容器上限")
+        }
+        if (!input.isFile) throw IOException("找不到原始音频文件")
+        val destination = output.absoluteFile
+        if (destination.exists()) throw IOException("目标文件已存在")
+        checkCancelled()
+
+        RandomAccessFile(input, "r").use { source ->
+            val random = SecureRandom()
+            val header = Header().apply {
+                format = Format.CHUNKSEAL
+                version = CHUNKSEAL_VERSION
+                flags = if (metadata == null) 0 else 1
+                this.chunkLog2 = chunkLog2
+                kdfId = KDF_HKDF_SHA256
+                metaSize = if (metadata == null) 0 else metadata.size + TAG_SIZE
+                this.keyId = keyId
+                salt = ByteArray(16).also(random::nextBytes)
+                noncePrefix = ByteArray(8).also(random::nextBytes)
+                plainSize = source.length()
+            }
+            if (header.chunkCount() > NONCE_META) throw NcmxException("文件大小超过容器上限")
+            val bytes = ByteArray(HEADER_SIZE)
+            header.format.magic.toByteArray(StandardCharsets.US_ASCII).copyInto(bytes)
+            bytes[4] = header.version.toByte()
+            bytes[5] = header.flags.toByte()
+            bytes[6] = header.chunkLog2.toByte()
+            bytes[7] = header.kdfId.toByte()
+            putLe32(bytes, 8, header.rounds)
+            putLe16(bytes, 12, header.metaSize)
+            putLe16(bytes, 14, header.keyId)
+            requireNotNull(header.salt).copyInto(bytes, 16)
+            requireNotNull(header.noncePrefix).copyInto(bytes, 32)
+            putLe64(bytes, 40, header.plainSize)
+            header.aad = bytes.copyOf(AAD_SIZE)
+            val key = requireNotNull(deriveMasterKey(header, masterKey))
+            recordCipher(Cipher.ENCRYPT_MODE, header, key, 0, NONCE_HEADER)
+                .doFinal(ByteArray(0))
+                .copyInto(bytes, AAD_SIZE)
+
+            val temporary = File.createTempFile(".cseal-", ".tmp", destination.parentFile)
+            try {
+                temporary.outputStream().buffered(64 * 1024).use { target ->
+                    target.write(bytes)
+                    if (metadata != null) {
+                        target.write(
+                            recordCipher(Cipher.ENCRYPT_MODE, header, key, 1, NONCE_META)
+                                .doFinal(metadata)
+                        )
+                    }
+                    val buffer = ByteArray(minOf(header.chunkSize().toLong(), header.plainSize).toInt())
+                    var remaining = header.plainSize
+                    for (index in 0 until header.chunkCount()) {
+                        checkCancelled()
+                        val length = minOf(buffer.size.toLong(), remaining).toInt()
+                        source.readFully(buffer, 0, length)
+                        target.write(
+                            recordCipher(Cipher.ENCRYPT_MODE, header, key, 2, index)
+                                .doFinal(buffer, 0, length)
+                        )
+                        remaining -= length
+                    }
+                    if (source.length() != header.plainSize) {
+                        throw IOException("加密期间原文件大小发生变化")
+                    }
+                }
+                if (temporary.length() != header.fileSize()) throw IOException("加密文件长度不正确")
+                checkCancelled()
+                if (destination.exists() || !temporary.renameTo(destination)) {
+                    throw IOException("无法保存加密文件")
+                }
+            } finally {
+                temporary.delete()
+            }
+        }
     }
 
     // ------------------------------------------------------------- 解密

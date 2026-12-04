@@ -33,7 +33,11 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.lifecycle.lifecycleScope
 import com.qiuyuxc.tingyu.navigation.LiquidGlassNavigationBar
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import top.yukonga.miuix.kmp.blur.layerBackdrop
@@ -80,6 +84,8 @@ class MainActivity : ComponentActivity(), Player.Listener {
     private var exitHintAt = 0L
     private var exitHint: Toast? = null
     private var fileUpload: UploadDialog? = null
+    private var musicEncryptionJob: Job? = null
+    private var musicEncryptionPanel: Sheet.Builder? = null
     private val cloudFilePicker =
         registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
             if (uris.isNotEmpty()) uploadDialog().documents(uris)
@@ -550,8 +556,51 @@ class MainActivity : ComponentActivity(), Player.Listener {
         cloudFilePicker.launch(arrayOf("*/*"))
     }
 
-    internal fun uploadLocalFile(file: java.io.File) {
+    internal fun uploadLocalFile(file: File) {
         uploadDialog().local(file)
+    }
+
+    internal fun confirmMusicEncryption(song: Song) {
+        if (musicEncryptionJob?.isCompleted == false) {
+            Toast.makeText(this, "已有歌曲正在加密，请稍候。", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val directory = File(Dirs.out(this))
+        val copyright = UI.body(this, getString(R.string.music_encryption_copyright))
+        val status = UI.muted(this, "将「${song.title}」保存为 ChunkSeal 文件\n${directory.path}")
+        val actions = UI.column(this)
+        val body = UI.column(this).apply {
+            addView(copyright)
+            addView(UI.spacer(this@MainActivity, 12))
+            addView(status)
+            addView(UI.spacer(this@MainActivity, 12))
+            addView(actions)
+        }
+        val panel = Sheet.of(this, "加密并导出").size(SheetSize.MEDIUM).content(body)
+        val confirm = MiuixActionView(this, "确认加密") {
+            if (actions.visibility == View.GONE || musicEncryptionJob?.isCompleted == false) {
+                return@MiuixActionView
+            }
+            actions.visibility = View.GONE
+            status.text = "正在加密「${song.title}」…"
+            musicEncryptionJob = lifecycleScope.launch {
+                val message = try {
+                    val output = withContext(Dispatchers.IO) {
+                        MusicEncryption.export(applicationContext, song, directory) { ensureActive() }
+                    }
+                    "已导出加密文件\n${output.absolutePath}"
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    "加密失败：${error.message ?: "请检查文件与存储权限"}"
+                }
+                if (musicEncryptionPanel === panel) status.text = message
+                else Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
+            }
+        }
+        actions.addView(confirm)
+        musicEncryptionPanel = panel
+        panel.onDismiss { if (musicEncryptionPanel === panel) musicEncryptionPanel = null }.show()
     }
 
     private fun uploadDialog(): UploadDialog =
@@ -790,6 +839,9 @@ class MainActivity : ComponentActivity(), Player.Listener {
 
     override fun onDestroy() {
         fileUpload?.dismiss()
+        musicEncryptionJob?.cancel()
+        musicEncryptionPanel?.dismiss()
+        musicEncryptionPanel = null
         Player.get().removeListener(this)
         player.dispose()
         musicPages.forEach { it?.dispose() }

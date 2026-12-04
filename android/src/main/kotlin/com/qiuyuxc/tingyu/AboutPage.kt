@@ -72,6 +72,7 @@ internal object AboutPage {
                     addView(description(context, "发现音乐", "连接网易云音乐与酷狗概念版，听推荐、找歌曲，同步歌单，也可以参与歌曲评论。"))
                     addView(description(context, "本地音乐", "读取音频标签、专辑封面与本地歌词，将收藏导出为 M3U 歌单。"))
                     addView(description(context, "云端文件", "连接 S3、OpenList 或 HTTP 存储，上传本地音乐与文件，查看自己的云端目录。"))
+                    addView(description(context, "音乐加密版权提示", context.getString(R.string.music_encryption_copyright)))
                 }
             )
             addView(

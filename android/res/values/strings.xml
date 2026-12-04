@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">听屿</string>
+    <string name="music_encryption_copyright">仅加密本人原创、已取得相应授权或依法可处理的内容。请勿用本功能加密、上传或分享无权处理的受版权保护的录音、歌词或封面，也请勿用于规避 DRM 或其他访问限制。使用者须自行确认并遵守适用法律和授权条款，并对自己的使用及分享行为负责。</string>
 </resources>

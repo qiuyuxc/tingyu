@@ -254,11 +254,16 @@ class MusicPage(private val act: MainActivity) {
     }
 
     private fun songOptions(song: Song) {
-        Sheet.of(act, song.title).size(SheetSize.COMPACT)
+        val options = Sheet.of(act, song.title).size(SheetSize.MEDIUM)
             .content(UI.muted(act, listOf(song.subtitle(), song.durationText(), song.sizeText(), song.file?.absolutePath.orEmpty(), song.readProblem.orEmpty())
                 .filter { it.isNotBlank() }.joinToString("\n")))
             .item(R.drawable.ic_media_play, "播放") { playExternal(listOf(song), 0) }
             .item(R.drawable.ic_ent_gear, "加密音乐密钥") { act.openSettings("security") }
+
+        if (song.file != null && !song.isEncrypted) {
+            options.item(R.drawable.ic_ent_songs, "加密并导出") { act.confirmMusicEncryption(song) }
+        }
+        options
             .item(R.drawable.ic_ent_cloud, "上传到云端") {
                 song.file?.let { act.uploadLocalFile(it) }
             }
