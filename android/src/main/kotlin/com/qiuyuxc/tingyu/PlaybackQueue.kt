@@ -1,13 +1,9 @@
 package com.qiuyuxc.tingyu
 
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.Paint
-import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
-import android.graphics.drawable.Drawable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -21,9 +17,11 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentDialog
 import androidx.activity.OnBackPressedCallback
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import kotlin.math.roundToInt
 
 /** The cover player and heart radio open exactly the same playback list. */
 internal object PlaybackQueue {
@@ -33,8 +31,13 @@ internal object PlaybackQueue {
     fun show(act: MainActivity, onClear: () -> Unit = {}) {
         if (Player.get().queue().isNullOrEmpty()) return
         dismissNow()
-        val dialog = ComponentDialog(act, R.style.SheetDialog_Dark)
-        val view = PlaybackQueueView(act, onClear)
+        val palette = Theme.p()
+        val dialog =
+            ComponentDialog(
+                act,
+                if (palette.dark) R.style.SheetDialog_Dark else R.style.SheetDialog,
+            )
+        val view = PlaybackQueueView(act, palette, onClear)
         visible = dialog
         content = view
         view.onDismissRequest = { dialog.dismiss() }
@@ -60,8 +63,8 @@ internal object PlaybackQueue {
             window.setWindowAnimations(0)
             WindowCompat.setDecorFitsSystemWindows(window, false)
             WindowCompat.getInsetsController(window, view).apply {
-                isAppearanceLightStatusBars = false
-                isAppearanceLightNavigationBars = false
+                isAppearanceLightStatusBars = !palette.dark && !act.fullPlayerVisible
+                isAppearanceLightNavigationBars = !palette.dark
             }
         }
         dialog.show()
@@ -80,9 +83,12 @@ internal object PlaybackQueue {
     }
 }
 
-/** Original player row styling, artwork reuse and drag ordering, independent of its page. */
-private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> Unit) :
-    FrameLayout(ctx), Player.Listener {
+/** Keeps the same queue, artwork cache, and ordering controls on both playback pages. */
+private class PlaybackQueueView(
+    ctx: Context,
+    private val palette: Palette,
+    private val onQueueCleared: () -> Unit,
+) : FrameLayout(ctx), Player.Listener {
     var onDismissRequest: () -> Unit = {}
     private var disposed = false
     private var dragging = false
@@ -95,8 +101,7 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
     private var queueCount: TextView? = null
     /** Visual rows keep the real playback order, including songs preceding the current one. */
     private val queueOrder = ArrayList<Int>()
-    /** 手势条高度 —— 面板贴着屏幕底, 得自己让开。 */
-    private var bottomInset: Int = 0
+    private var safeInsets = Insets.NONE
     private var rebuildPosted: Boolean = false
 
     private data class QueueRowBinding(
@@ -130,12 +135,11 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
 
     init {
         ViewCompat.setOnApplyWindowInsetsListener(this) { _, insets ->
-            val bars =
+            safeInsets =
                 insets.getInsets(
                     WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
                 )
-            bottomInset = bars.bottom
-            queueSheet?.setPadding(bars.left, UI.dp(10), bars.right, sheetBottomPad())
+            queueSheet?.let(::updateSheetLayout)
             insets
         }
         Player.get().addListener(this)
@@ -143,11 +147,32 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
-        if (h > 0 && h != oldh) {
-            queueSheet?.let { sheet ->
-                sheet.layoutParams =
-                    sheet.layoutParams.apply { height = (h * SheetSize.MEDIUM.fraction).toInt() }
-            }
+        queueSheet?.let(::updateSheetLayout)
+    }
+
+    private fun updateSheetLayout(sheet: DraggableSheetLayout) {
+        val viewportWidth = width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+        val viewportHeight = height.takeIf { it > 0 } ?: resources.displayMetrics.heightPixels
+        val sheetWidth = minOf(viewportWidth, UI.dp(Sheet.MAX_WIDTH_DP))
+        val availableHeight = (viewportHeight - safeInsets.top).coerceAtLeast(1)
+        val sheetHeight =
+            maxOf(
+                    (viewportHeight * SheetSize.MEDIUM.fraction).roundToInt(),
+                    UI.dp(280) + safeInsets.bottom,
+                )
+                .coerceAtMost(availableHeight)
+        val outerGutter = (viewportWidth - sheetWidth) / 2
+        sheet.setPadding(
+            (safeInsets.left - outerGutter).coerceAtLeast(0),
+            0,
+            (safeInsets.right - outerGutter).coerceAtLeast(0),
+            UI.dp(8) + safeInsets.bottom,
+        )
+        val params = sheet.layoutParams
+        if (params.width != sheetWidth || params.height != sheetHeight) {
+            params.width = sheetWidth
+            params.height = sheetHeight
+            sheet.layoutParams = params
         }
     }
 
@@ -162,13 +187,7 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
             return
         }
         if (queueOverlay == null) buildQueueSheet()
-        queueSheet!!.layoutParams =
-            queueSheet!!.layoutParams.apply {
-                val viewport =
-                    this@PlaybackQueueView.height.takeIf { it > 0 }
-                        ?: resources.displayMetrics.heightPixels
-                height = (viewport * SheetSize.MEDIUM.fraction).toInt()
-            }
+        updateSheetLayout(requireNotNull(queueSheet))
         fillQueueRows()
         queueSheet!!.resetDrag()
         queueOverlay!!.animate().cancel()
@@ -228,7 +247,7 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
 
         val scrim = View(ctx)
         queueScrim = scrim
-        scrim.setBackgroundColor(-0x67000000)
+        scrim.setBackgroundColor(if (palette.dark) 0x66000000 else 0x47000000)
         scrim.setOnClickListener(
             object : View.OnClickListener {
                 public override fun onClick(v: View?) {
@@ -245,19 +264,12 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
         )
 
         val sheet = DraggableSheetLayout(ctx)
-        // 比普通玻璃实一档: 队列面板盖住半个屏幕, 太透会看穿到下面的歌词/封面 (用户 2026-09-20)
-        sheet.setBackground(UI.darkSurfaceTop(30f, UI.DARK_SHEET_FILL))
-        sheet.setClickable(true)
-        sheet.setPadding(0, UI.dp(10f), 0, sheetBottomPad())
-        val slp =
-            FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                (resources.displayMetrics.heightPixels * SheetSize.MEDIUM.fraction).toInt(),
-            )
-        slp.gravity = Gravity.BOTTOM
-        // 底边贴着屏幕底: 玻璃只圆上面两个角 (UI.darkSurfaceTop), 下面两个平角,
-        // 所以不需要把面板顶出屏幕那一套。
-        queueOverlay!!.addView(sheet, slp)
+        sheet.background = Sheet.surface(palette)
+        sheet.clipToOutline = true
+        queueOverlay!!.addView(
+            sheet,
+            FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL),
+        )
         queueSheet = sheet
         sheet.onDragStarted = {
             sheet.animate().cancel()
@@ -267,47 +279,31 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
         sheet.onDragFractionChanged = { fraction -> queueScrim?.alpha = 1f - fraction }
         sheet.onDismissRequest = { hideQueue() }
 
-        val grabArea =
-            UI.row(ctx).apply {
-                gravity = Gravity.CENTER
-                setPadding(0, UI.dp(8), 0, UI.dp(12))
-                minimumHeight = UI.dp(32)
-                contentDescription = "向下拖动关闭播放列表"
-            }
-        val grab = View(ctx)
-        grab.setBackground(UI.rounded(HAIR2, UI.RADIUS_PILL.toFloat()))
-        grabArea.addView(grab, LinearLayout.LayoutParams(UI.dp(36f), UI.dp(4f)))
-        sheet.addView(grabArea, LinearLayout.LayoutParams(-1, -2))
+        sheet.addView(Sheet.handle(ctx, palette, "向下拖动关闭播放列表"), LinearLayout.LayoutParams(-1, -2))
 
         val head = UI.row(ctx)
-        head.setPadding(UI.dp(20f), 0, UI.dp(20f), UI.dp(4f))
-        head.addView(UI.text(ctx, "播放列表", 16f, INK, Typeface.BOLD))
-        head.addView(View(ctx), LinearLayout.LayoutParams(0, 1, 1f))
-        queueCount = UI.text(ctx, "", 12.5f, ACCENT, Typeface.BOLD)
-        queueCount!!.setPadding(UI.dp(10f), UI.dp(6f), UI.dp(10f), UI.dp(6f))
-        queueCount!!.setBackground(
-            UI.pressable(UI.rounded(0x00000000, UI.RADIUS_PILL.toFloat()), 0x33FFFFFF)
+        head.setPaddingRelative(UI.dp(20), 0, UI.dp(12), UI.dp(4))
+        head.addView(
+            UI.text(ctx, "播放列表", 17f, palette.ink, Typeface.BOLD),
+            LinearLayout.LayoutParams(0, -2, 1f),
         )
-        queueCount!!.setOnClickListener(
-            object : View.OnClickListener {
-                public override fun onClick(v: View?) {
-                    // 清空 = 停播 + 收起播放页: 队列空了, 这一页也没什么可看的了
+        queueCount =
+            UI.text(ctx, "", 12.5f, palette.accentInk, Typeface.BOLD).apply {
+                gravity = Gravity.CENTER
+                minimumHeight = UI.dp(48)
+                setPadding(UI.dp(10), 0, UI.dp(10), 0)
+                background = UI.pressable(null, palette.btnGhostHover)
+                setOnClickListener {
                     Player.get().clear()
                     hideQueue()
                     onQueueCleared()
                 }
             }
-        )
         head.addView(queueCount)
-        val close =
-            android.widget.ImageView(ctx).apply {
-                setImageResource(R.drawable.ic_nav_close)
-                setColorFilter(MUTE)
-                setPadding(UI.dp(12), UI.dp(12), UI.dp(12), UI.dp(12))
-                contentDescription = "关闭播放列表"
-                setOnClickListener { hideQueue() }
-            }
-        head.addView(close, LinearLayout.LayoutParams(UI.dp(44), UI.dp(44)))
+        head.addView(
+            Sheet.closeButton(ctx, palette, "关闭播放列表", ::hideQueue),
+            LinearLayout.LayoutParams(UI.dp(48), UI.dp(48)),
+        )
         sheet.addView(
             head,
             LinearLayout.LayoutParams(
@@ -316,7 +312,7 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
             ),
         )
 
-        queueList = UI.column(ctx)
+        queueList = UI.column(ctx).apply { setPadding(UI.dp(12), 0, UI.dp(12), UI.dp(8)) }
         val scroll = ScrollView(ctx)
         queueScroll = scroll
         scroll.setVerticalScrollBarEnabled(false)
@@ -371,18 +367,16 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
             val views =
                 available[item.songKey]?.let { if (it.isEmpty()) null else it.removeAt(0) }
                     ?: queueRow(song)
-            if (
-                (views.position > 0) != (position > 0) ||
-                    views.position < 0 ||
-                    views.playing != item.playing
-            ) {
-                views.row.background = UI.pressable(RowBg(position > 0, item.playing), 0x1FFFFFFF)
+            if (views.position < 0 || views.playing != item.playing) {
+                val fill = if (item.playing) palette.accentWash else Color.TRANSPARENT
+                views.row.background =
+                    UI.pressable(UI.rounded(fill, UI.RADIUS_MD.toFloat()), palette.btnGhostHover)
             }
             views.playing = item.playing
             views.index = item.index
             views.position = position
             views.title.text = item.title
-            views.title.setTextColor(if (item.playing) ACCENT else INK)
+            views.title.setTextColor(if (item.playing) palette.accentInk else palette.ink)
             views.title.setTypeface(null, if (item.playing) Typeface.BOLD else Typeface.NORMAL)
             views.artist.text = if (item.playing) "正在播放 · ${item.artist}" else item.artist
             views.equalizer.visibility = if (item.playing) View.VISIBLE else View.GONE
@@ -406,14 +400,15 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
         val ctx = getContext()
 
         val row = UI.row(ctx)
-        row.setPadding(UI.dp(18f), UI.dp(9f), UI.dp(18f), UI.dp(9f))
+        row.layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = UI.dp(2) }
+        row.setPaddingRelative(UI.dp(8), UI.dp(7), UI.dp(4), UI.dp(7))
 
         val art = FrameLayout(ctx)
-        art.setBackground(UI.rounded(TRACK_BG, 12f))
+        art.setBackground(UI.rounded(palette.canvasSoft2, 12f))
         art.setClipToOutline(true)
         row.addView(art, LinearLayout.LayoutParams(UI.dp(46f), UI.dp(46f)))
 
-        val glyph = UI.text(ctx, "♪", 16f, 0x55F2F5FA, Typeface.NORMAL)
+        val glyph = UI.text(ctx, "♪", 16f, palette.mute, Typeface.NORMAL)
         glyph.setGravity(Gravity.CENTER)
         art.addView(
             glyph,
@@ -433,10 +428,10 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
         )
         val tx = UI.column(ctx)
         val txlp = LinearLayout.LayoutParams(0, FrameLayout.LayoutParams.WRAP_CONTENT, 1f)
-        txlp.leftMargin = UI.dp(13f)
+        txlp.marginStart = UI.dp(12)
         row.addView(tx, txlp)
 
-        val name = UI.text(ctx, song.title, 14f, INK, Typeface.NORMAL)
+        val name = UI.text(ctx, song.title, 14f, palette.ink, Typeface.NORMAL)
         name.setSingleLine(true)
         name.setEllipsize(TextUtils.TruncateAt.END)
         tx.addView(
@@ -452,7 +447,7 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
                 ctx,
                 song.artist,
                 12f,
-                MUTE,
+                palette.mute,
                 Typeface.NORMAL,
             )
         by.setSingleLine(true)
@@ -465,21 +460,21 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
         bylp.topMargin = UI.dp(2f)
         tx.addView(by, bylp)
         tx.addView(
-            songSourceLine(ctx, song, dark = true),
+            songSourceLine(ctx, song, palette),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = UI.dp(4) },
         )
 
-        val eq = UI.Equalizer(ctx, ACCENT)
+        val eq = UI.Equalizer(ctx, palette.accentInk)
         val elp = LinearLayout.LayoutParams(UI.dp(15f), UI.dp(13f))
-        elp.leftMargin = UI.dp(10f)
+        elp.marginStart = UI.dp(8)
         row.addView(eq, elp)
         val handle = android.widget.ImageView(ctx)
         handle.setImageResource(R.drawable.ic_drag)
         handle.contentDescription = "拖动调整${song.title}的顺序"
-        handle.setColorFilter(MUTE)
+        handle.setColorFilter(palette.mute)
         handle.setScaleType(android.widget.ImageView.ScaleType.CENTER_INSIDE)
-        handle.setPadding(UI.dp(8f), UI.dp(8f), UI.dp(8f), UI.dp(8f))
-        row.addView(handle, LinearLayout.LayoutParams(UI.dp(34f), UI.dp(34f)))
+        handle.setPadding(UI.dp(14), UI.dp(14), UI.dp(14), UI.dp(14))
+        row.addView(handle, LinearLayout.LayoutParams(UI.dp(48), UI.dp(48)))
         val views = QueueRowViews(song.key, row, name, by, image, glyph, eq, handle)
         row.setOnClickListener {
             Player.get().jumpTo(views.index)
@@ -604,62 +599,7 @@ private class PlaybackQueueView(ctx: Context, private val onQueueCleared: () -> 
         Player.get().removeListener(this)
     }
 
-    private fun sheetBottomPad(): Int = UI.dp(18) + bottomInset
-
-    /** A transparent queue row with an optional top separator. */
-    private class RowBg
-    internal constructor(private val hairline: Boolean, private val playing: Boolean) : Drawable() {
-        private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-
-        public override fun draw(c: Canvas) {
-            val b = getBounds()
-            if (playing) {
-                paint.color = (ACCENT and 0x00FFFFFF) or 0x1A000000
-                c.drawRect(b, paint)
-            }
-            if (hairline) {
-                paint.setColor(HAIR)
-                c.drawRect(
-                    b.left.toFloat(),
-                    b.top.toFloat(),
-                    b.right.toFloat(),
-                    (b.top + Math.max(1, UI.dp(1f))).toFloat(),
-                    paint,
-                )
-            }
-        }
-
-        public override fun setAlpha(alpha: Int) {}
-
-        public override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
-
-        public override fun getOpacity(): Int {
-            return PixelFormat.TRANSLUCENT
-        }
-    }
-
     companion object {
-        private val palette
-            get() = Palette.themed(Theme.palette(), true)
-
-        private val INK
-            get() = palette.ink
-
-        private val MUTE
-            get() = palette.mute
-
-        private val TRACK_BG
-            get() = palette.canvasRaised
-
-        private val HAIR
-            get() = palette.hairline
-
-        private val HAIR2
-            get() = palette.hairlineStrong
-
-        private val ACCENT
-            get() = palette.accentInk
-
         private fun screenTop(view: View?): Int {
             val location = IntArray(2)
             requireNotNull(view).getLocationOnScreen(location)

@@ -7,6 +7,7 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.InsetDrawable
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -32,6 +33,42 @@ internal enum class SheetSize(val fraction: Float) {
  * which no amount of z-ordering inside the fragment would cover.
  */
 internal object Sheet {
+    const val MAX_WIDTH_DP = 560
+
+    fun surface(palette: Palette) =
+        GradientDrawable().apply {
+            setColor(palette.canvasRaised)
+            val radius = UI.dp(32).toFloat()
+            cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+        }
+
+    fun handle(ctx: Context, palette: Palette, label: String): View =
+        UI.row(ctx).apply {
+            gravity = Gravity.CENTER
+            minimumHeight = UI.dp(24)
+            contentDescription = label
+            val grip = View(ctx)
+            grip.background = UI.rounded(palette.hairlineStrong, UI.RADIUS_PILL.toFloat())
+            addView(grip, LinearLayout.LayoutParams(UI.dp(34), UI.dp(4)))
+        }
+
+    fun closeButton(ctx: Context, palette: Palette, label: String, close: () -> Unit): View =
+        ImageView(ctx).apply {
+            setImageResource(R.drawable.ic_nav_close)
+            setColorFilter(palette.mute)
+            background =
+                InsetDrawable(
+                    UI.pressable(
+                        UI.rounded(palette.canvasSoft2, UI.RADIUS_PILL.toFloat()),
+                        palette.btnGhostHover,
+                    ),
+                    UI.dp(7),
+                )
+            val pad = UI.dp(15)
+            setPadding(pad, pad, pad, pad)
+            contentDescription = label
+            setOnClickListener { close() }
+        }
 
     /** The sheet on screen, if any — the shell's back handler needs to see it. */
     private var visible: Dialog? = null
@@ -67,17 +104,17 @@ internal object Sheet {
             val p = Theme.p()
 
             root = DraggableSheetLayout(ctx)
-            root.setBackground(topRounded(p.canvasRaised))
+            root.background = surface(p)
             root.clipToOutline = true
             // Without this the dim scrim's tap would fall through to the page.
             root.setClickable(true)
 
-            root.addView(buildHandle())
+            root.addView(handle(ctx, p, "向下拖动关闭面板"))
             root.addView(buildHead(title))
 
             body = UI.column(ctx)
             val side = UI.dp(UI.MD.toFloat())
-            body.setPadding(side, 0, side, UI.dp(20f))
+            body.setPadding(side, 0, side, UI.dp(16))
 
             scroll = ScrollView(ctx)
             scroll.setClipToPadding(false)
@@ -106,7 +143,7 @@ internal object Sheet {
             dialog.setContentView(root)
             val window = dialog.getWindow()
             if (window != null) {
-                window.setGravity(Gravity.BOTTOM)
+                window.setGravity(Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL)
                 window.setLayout(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -135,45 +172,18 @@ internal object Sheet {
             }
         }
 
-        private fun buildHandle(): View? {
-            val p = Theme.p()
-            val wrap = UI.row(ctx)
-            wrap.setGravity(Gravity.CENTER)
-            wrap.setPadding(0, UI.dp(10f), 0, UI.dp(10f))
-            wrap.minimumHeight = UI.dp(28f)
-            wrap.contentDescription = "向下拖动关闭面板"
-            val handle = View(ctx)
-            handle.setBackground(UI.rounded(p.hairlineStrong, UI.RADIUS_PILL.toFloat()))
-            wrap.addView(handle, LinearLayout.LayoutParams(UI.dp(36f), UI.dp(4f)))
-            return wrap
-        }
-
         private fun buildHead(title: String?): View? {
             val p = Theme.p()
             val head = UI.row(ctx)
-            head.setPadding(
-                UI.dp(UI.LG.toFloat()),
-                UI.dp(UI.MD.toFloat()),
-                UI.dp(UI.LG.toFloat()),
-                UI.dp(10f),
-            )
+            head.setPaddingRelative(UI.dp(20), 0, UI.dp(12), UI.dp(4))
             head.addView(
-                UI.text(ctx, title, 20f, p.ink, Typeface.BOLD),
+                UI.text(ctx, title, 17f, p.ink, Typeface.BOLD),
                 LinearLayout.LayoutParams(0, -2, 1f),
             )
-
-            val close = ImageView(ctx)
-            close.setImageResource(R.drawable.ic_nav_close)
-            close.setColorFilter(p.mute)
-            val pad = UI.dp(12f)
-            close.setPadding(pad, pad, pad, pad)
-            close.setBackground(
-                UI.pressable(UI.rounded(p.canvasSoft2, UI.RADIUS_PILL.toFloat()), p.btnGhostHover)
+            head.addView(
+                closeButton(ctx, p, "关闭面板", ::dismiss),
+                LinearLayout.LayoutParams(UI.dp(48), UI.dp(48)),
             )
-            close.setClickable(true)
-            close.setOnClickListener({ v -> dismiss() })
-            close.contentDescription = "关闭"
-            head.addView(close, LinearLayout.LayoutParams(UI.dp(44f), UI.dp(44f)))
             return head
         }
 
@@ -289,11 +299,13 @@ internal object Sheet {
             dialog.show()
             root.resetDrag()
             val size = requestedSize ?: if (entries <= 3) SheetSize.COMPACT else SheetSize.MEDIUM
+            val decor = (ctx as? android.app.Activity)?.window?.decorView
             val viewport =
-                (ctx as? android.app.Activity)?.window?.decorView?.height?.takeIf { it > 0 }
-                    ?: ctx.resources.displayMetrics.heightPixels
+                decor?.height?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.heightPixels
+            val width = decor?.width?.takeIf { it > 0 } ?: ctx.resources.displayMetrics.widthPixels
             dialog.window?.setLayout(
-                ViewGroup.LayoutParams.MATCH_PARENT,
+                if (width > UI.dp(MAX_WIDTH_DP)) UI.dp(MAX_WIDTH_DP)
+                else ViewGroup.LayoutParams.MATCH_PARENT,
                 (viewport * size.fraction).toInt(),
             )
             root.layoutParams =
@@ -326,15 +338,5 @@ internal object Sheet {
             dimAnim = anim
             anim.start()
         }
-    }
-
-    /** Tops the corners only; the bottom edge is the screen edge. */
-    private fun topRounded(fill: Int): GradientDrawable? {
-        val d = GradientDrawable()
-        d.setShape(GradientDrawable.RECTANGLE)
-        val r = UI.dp(28f).toFloat()
-        d.setCornerRadii(floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f))
-        d.setColor(fill)
-        return d
     }
 }

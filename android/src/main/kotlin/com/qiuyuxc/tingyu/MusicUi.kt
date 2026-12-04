@@ -422,25 +422,13 @@ internal fun MusicFeedFooter(
 }
 
 /** A compact native badge for file rows and the native playback queue. */
-internal fun songSourceLine(context: Context, song: Song, dark: Boolean = false): LinearLayout {
-    return musicSourceLine(
-        context,
-        song.platformTrack?.platform,
-        song.platformTrack?.access ?: TrackAccess.UNKNOWN,
-        dark,
-    )
-}
-
-internal fun musicSourceLine(
+internal fun songSourceLine(
     context: Context,
-    platform: MusicPlatform? = null,
-    access: TrackAccess = TrackAccess.UNKNOWN,
-    dark: Boolean = false,
+    song: Song,
+    palette: Palette = Theme.p(),
 ): LinearLayout {
-    val palette = if (dark) Palette.themed(Theme.palette(), true) else Theme.p()
-    val label =
-        platform?.let { if (it == MusicPlatform.NETEASE) "网易云" else "酷狗" }
-            ?: "本地"
+    val platform = song.platformTrack?.platform
+    val label = platform?.let { if (it == MusicPlatform.NETEASE) "网易云" else "酷狗" } ?: "本地"
     val line = UI.row(context)
     val badge =
         UI.row(context).apply {
@@ -450,9 +438,7 @@ internal fun musicSourceLine(
         }
     badge.addView(
         android.widget.ImageView(context).apply {
-            setImageResource(
-                platform?.icon ?: R.drawable.ic_ent_songs
-            )
+            setImageResource(platform?.icon ?: R.drawable.ic_ent_songs)
             setColorFilter(palette.mute)
         },
         LinearLayout.LayoutParams(UI.dp(11), UI.dp(11)),
@@ -463,7 +449,7 @@ internal fun musicSourceLine(
         }
     )
     line.addView(badge)
-    val rights = access.label
+    val rights = (song.platformTrack?.access ?: TrackAccess.UNKNOWN).label
     if (rights.isNotBlank())
         line.addView(
             UI.text(context, rights, 10f, palette.accentInk, Typeface.BOLD).apply {

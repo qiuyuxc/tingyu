@@ -161,15 +161,6 @@ internal object UI {
     @JvmStatic fun darkSurface(radius: Float): Drawable = rounded(DARK_SHEET_FILL, radius)
 
     @JvmStatic
-    @JvmOverloads
-    fun darkSurfaceTop(radius: Float, fill: Int = DARK_SHEET_FILL): Drawable =
-        GradientDrawable().apply {
-            setColor(fill)
-            val r = dp(radius).toFloat()
-            cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
-        }
-
-    @JvmStatic
     fun margin(view: View?, left: Int, top: Int, right: Int, bottom: Int) {
         if (view == null) return
         val original = view.layoutParams
